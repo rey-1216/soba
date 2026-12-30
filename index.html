@@ -46,6 +46,8 @@ summary{font-weight:700;padding:10px 0;cursor:pointer}.den{display:grid;grid-tem
 .chg{font-size:58px;font-weight:700;line-height:1.1;text-align:center;color:var(--ac);margin:2px 0 14px}
 .toast{position:fixed;z-index:30;left:50%;bottom:90px;transform:translateX(-50%);background:var(--ink);color:#fff;border-radius:10px;padding:12px 18px;font-weight:700;width:max-content;max-width:92vw}
 .dock{display:none}@media(max-width:759px){.dock{display:flex;position:fixed;z-index:4;left:0;right:0;bottom:0;background:#fff;border-top:1px solid var(--ln);padding:10px 14px calc(10px + env(safe-area-inset-bottom));justify-content:space-between;align-items:center}.dock strong{font-size:24px}}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:12px}.cd{background:#fff;border:2px solid var(--ink);border-radius:14px;padding:14px;display:flex;flex-direction:column}.cd .no{font-size:46px;font-weight:700;line-height:1.1}.cd .ln{font-size:19px;font-weight:700}.cd .ln strong{font-size:28px}.cd .b{margin-top:auto}.cd .ln:last-of-type{margin-bottom:12px}
+.bd{display:inline-block;background:var(--ac);color:#fff;border-radius:99px;min-width:22px;line-height:22px;padding:0 6px;font-size:13px;margin-left:4px}nav button{white-space:nowrap;font-size:15px}
 </style></head><body>
 <header><div class="hd"><b>そばレジ</b></div><nav id="nav" role="tablist"></nav></header>
 <div id="bars"></div><main id="v"></main><div id="ovl"></div><div id="tst" role="status"></div>
@@ -76,7 +78,7 @@ const EMPTY={rev:"",items:[],sales:[],moves:[],closes:[],sold:{}};
 let srv=parse(get("cache"),null), ready=!!srv; srv=srv||EMPTY;
 let ops=[], bad=[];
 try{Object.keys(localStorage).filter(k=>k.startsWith(P+"op-")).sort().forEach(k=>{const o=parse(localStorage.getItem(k),null);if(o){o.k=k.slice(P.length);(o.bad?bad:ops).push(o)}})}catch(e){}
-const reg=1; let  tab="sell", cart={}, paid="", practice=false, down="", busy=false, armed="", armT, day=today(), draft=null, held=false, seq=0;
+const reg=1; let  tab=get("tab")==="give"?"give":"sell", lastId="", seen=null, cart={}, paid="", practice=false, down="", busy=false, armed="", armT, day=today(), draft=null, held=false, seq=0;
 
 /* 送信待ちも含めた今の状態 */
 function S(){
@@ -84,8 +86,9 @@ function S(){
   const cnt=(x,n)=>x.items.forEach(i=>s.sold[i.id]=(s.sold[i.id]||0)+i.qty*n);
   const up=(a,o)=>{const i=a.findIndex(x=>x.id===o.id);i<0?a.push(o):a[i]=o};
   for(const o of ops){
-    if(o.t==="sale"){if(!s.sales.some(x=>x.id===o.id)){const x={...o,ok:true,no:"",total:o.items.reduce((a,i)=>a+i.price*i.qty,0)};s.sales.push(x);cnt(x,1)}}
+    if(o.t==="sale"){if(!s.sales.some(x=>x.id===o.id)){const x={...o,ok:true,no:"",given:"",total:o.items.reduce((a,i)=>a+i.price*i.qty,0)};s.sales.push(x);cnt(x,1)}}
     else if(o.t==="void"){const x=s.sales.find(x=>x.id===o.id);if(x&&x.ok===!!o.on){x.ok=!o.on;cnt(x,o.on?-1:1)}}
+    else if(o.t==="give"){const x=s.sales.find(x=>x.id===o.id);if(x)x.given=o.on?o.time:""}
     else if(o.t==="item")up(s.items,o); else if(o.t==="itemdel")s.items=s.items.filter(x=>x.id!==o.id);
     else if(o.t==="move")up(s.moves,o); else if(o.t==="movedel")s.moves=s.moves.filter(x=>x.id!==o.id);
     else if(o.t==="close")up(s.closes,o);
@@ -102,16 +105,22 @@ async function sync(){
   if(!api)return; if(busy){again=true;return}
   busy=true; const send=ops.slice(0,30), ac=new AbortController(), tm=setTimeout(()=>ac.abort(),40000);
   try{
-    const r=await fetch(api,{method:"POST",body:JSON.stringify({rev:srv.rev,ops:send}),signal:ac.signal,credentials:"omit"});
+    const r=await fetch(api,{method:"POST",body:JSON.stringify({rev:srv.v===2?srv.rev:"",ops:send}),signal:ac.signal,credentials:"omit"});
     const j=await r.json(); if(!j.ok)throw new Error(j.error||"エラー");
     (j.bad||[]).forEach(b=>{const o=send[b.i];o.bad=b.msg;set(o.k,JSON.stringify(o));bad.push(o)});
     send.forEach(o=>{if(!o.bad)set(o.k,null)}); ops=ops.filter(o=>!send.includes(o));
-    if(j.state){srv=j.state;ready=true;set("cache",JSON.stringify(srv))}
+    if(j.state){srv=j.state;ready=true;ring();showNo();set("cache",JSON.stringify(srv))}
     const was=down; down=""; if(j.state||was)soft(); else bars();
   }catch(e){down="1";bars();if(!ready)soft()}
   finally{clearTimeout(tm);busy=false;if(again||(ops.length&&!down)){again=false;setTimeout(sync,50)}}
 }
-setInterval(()=>{if(!document.hidden||ops.length)sync()},7000);
+let tick=0;setInterval(()=>{tick++;if((!document.hidden||ops.length)&&tick%(tab==="give"?3:7)===0)sync();if(tab==="give"&&tick%20===0)soft()},1000);
+/* お渡し待ち・番号・音 */
+const waiting=s=>s.sales.filter(x=>x.day===today()&&x.ok&&!x.given).sort((a,b)=>(a.no||1e9)-(b.no||1e9));
+let ax;document.addEventListener("pointerdown",()=>{try{ax=ax||new(window.AudioContext||window.webkitAudioContext)();if(ax.state!=="running")ax.resume()}catch(e){}},{passive:true});
+function ring(){const w=waiting(srv).map(x=>x.id),n=seen&&w.some(i=>!seen.has(i));seen=new Set(srv.sales.map(x=>x.id));
+  if(n&&tab==="give"&&ax)[0,.25].forEach(d=>{const o=ax.createOscillator(),g=ax.createGain(),t=ax.currentTime+d;o.frequency.value=880;g.gain.setValueAtTime(.3,t);g.gain.exponentialRampToValueAtTime(.001,t+.2);o.connect(g).connect(ax.destination);o.start(t);o.stop(t+.2)})}
+function showNo(){const e=$("#ono"),x=srv.sales.find(x=>x.id===lastId);if(e&&x&&x.no)e.textContent=x.no}
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)sync()});addEventListener("online",sync);
 addEventListener("beforeunload",e=>{if(ops.length)e.preventDefault()});
 
@@ -122,7 +131,7 @@ document.addEventListener("focusout",()=>setTimeout(()=>{if(held&&!typing())rend
 
 let tt;function toast(m){$("#tst").innerHTML=`<div class="toast">${esc(m)}</div>`;clearTimeout(tt);tt=setTimeout(()=>$("#tst").innerHTML="",3500)}
 function bars(){
-  $("#bars").innerHTML=(practice?`<div class="bar w">練習モード中：売上に記録されません<button data-a="practice">終わる</button></div>`:"")
+  $("#bars").innerHTML=(ready&&srv.v!==2&&!down&&!busy?`<div class="bar">Apps Script が古い版です。Code.gs を貼り替えて「新バージョン」でデプロイしてください</div>`:"")+(practice?`<div class="bar w">練習モード中：売上に記録されません<button data-a="practice">終わる</button></div>`:"")
   +(bad.length?`<div class="bar">保存できなかった操作が${bad.length}件：${esc(bad[0].bad)}<button data-a="retry">再送</button></div>`:"")
   +(down&&api?`<div class="bar">通信できていません。${ops.length?`${ops.length}件をこの端末に控えています。`:""}会計は続けられます</div>`:ops.length>1?`<div class="bar w">送信中 ${ops.length}件</div>`:"");
 }
@@ -130,13 +139,13 @@ const cartL=s=>Object.keys(cart).map(id=>{const i=s.items.find(x=>x.id===id);ret
 const sum=l=>l.reduce((a,i)=>a+i.price*i.qty,0);
 const left=(s,i)=>i.stock===""?null:i.stock-(s.sold[i.id]||0);
 const itx=l=>l.map(i=>esc(i.name)+"×"+i.qty).join("、");
-const TABS=[["sell","会計"],["log","履歴"],["close","売上・締め"],["items","商品"]];
+const TABS=[["sell","会計"],["give","お渡し"],["log","履歴"],["close","売上・締め"],["items","商品"]];
 
 function render(){
   held=false; bars();
-  $("#nav").innerHTML=TABS.map(([k,l])=>`<button role="tab" aria-selected="${k===tab}" data-a="tab" data-v="${k}">${l}</button>`).join("");
-  const s=S();
-  $("#v").innerHTML=!api?vSetup():!ready?`<p class="mut">${down?"つながりません。接続先のURLと、デプロイの「アクセスできるユーザー：全員」を確認してください。":"読み込み中…"}</p>${down?`<button class="b" data-a="reapi">URLを入れ直す</button>`:""}`:({sell:vSell,log:vLog,close:vClose,items:vItems})[tab](s);
+  const s=S(),wn=waiting(s).length;
+  $("#nav").innerHTML=TABS.map(([k,l])=>`<button role="tab" aria-selected="${k===tab}" data-a="tab" data-v="${k}">${l}${k==="give"&&wn?`<span class="bd">${wn}</span>`:""}</button>`).join("");
+  $("#v").innerHTML=!api?vSetup():!ready?`<p class="mut">${down?"つながりません。接続先のURLと、デプロイの「アクセスできるユーザー：全員」を確認してください。":"読み込み中…"}</p>${down?`<button class="b" data-a="reapi">URLを入れ直す</button>`:""}`:({sell:vSell,give:vGive,log:vLog,close:vClose,items:vItems})[tab](s);
 }
 function vSetup(){return `<section class="p"><h2>最初の設定</h2><p class="mut">Apps Script の「ウェブアプリのURL」を貼ってください。この作業は1台だけで大丈夫です。</p><input class="in" id="api" placeholder="https://script.google.com/macros/s/…/exec" aria-label="ウェブアプリのURL"><p></p><button class="b pri w" data-a="api">接続する</button></section>`}
 
@@ -156,10 +165,16 @@ function vSell(s){
   ${l.length?`<p></p><button class="b sm w" data-a="clr">最初からやり直す</button>`:""}</section></div>
   ${l.length?`<div class="dock"><strong>${yen(t)}</strong><button class="b pri" data-a="topay">お預かりへ ↓</button></div>`:""}`;
 }
+const ago=t=>{const a=t.split(":"),d=new Date();return Math.max(0,d.getHours()*60+d.getMinutes()-a[0]*60-a[1])};
+function vGive(s){
+  const w=waiting(s),g=s.sales.filter(x=>x.day===today()&&x.ok&&x.given).sort((a,b)=>b.no-a.no).slice(0,10);
+  return `<h2>お渡し待ち（${w.length}件）</h2>${w.length?`<div class="cards">${w.map(x=>`<div class="cd"><div class="kv"><span class="no">${x.no||"送信中"}</span><span class="${ago(x.time)>=5?"neg":"mut"}">${ago(x.time)}分前</span></div>${x.items.map(i=>`<div class="ln"><span>${esc(i.name)}</span><strong>×${i.qty}</strong></div>`).join("")}<button class="b go w" data-a="give" data-v="${x.id}">お渡し完了</button></div>`).join("")}</div>`:`<div class="p"><p class="mut">会計が終わると、ここに出ます</p></div>`}
+  <p></p><section class="p"><h2>お渡し済み（最近の10件）</h2>${g.map(x=>`<div class="ln"><span><b>No.${x.no}</b>　${itx(x.items)}</span><button class="b sm" data-a="ungive" data-v="${x.id}">戻す</button></div>`).join("")||`<p class="mut">まだありません</p>`}</section>`;
+}
 const days=s=>[...new Set([today(),...s.sales.map(x=>x.day)])].sort().reverse();
 const dayRow=s=>`<div class="row">${days(s).map(d=>`<button class="b sm" aria-pressed="${d===day}" data-a="day" data-v="${d}">${dl(d)}</button>`).join("")}</div>`;
 const arm=(k,txt,sure,a,v)=>`<button class="b sm${armed===k?" warn":""}" data-a="${a}" data-v="${v}" data-arm="${k}">${armed===k?sure:txt}</button>`;
-function saleRow(x){return `<div class="sale${x.ok?"":" x"}"><div class="t"><b>${x.no?"No."+x.no:"送信待ち"}</b><span class="mut" style="margin:0">${esc(x.time)}${x.ok?"":"・取消済み"}</span><strong>${yen(x.total)}</strong></div><div>${itx(x.items)}</div><div class="mut" style="margin:0">お預かり ${yen(x.paid)}・おつり ${yen(x.paid-x.total)}</div><div class="act">${x.ok?arm("r"+x.id,"入力し直す","取り消して入力し直す","redo",x.id)+arm("v"+x.id,"取消","本当に取り消す","void",x.id):arm("u"+x.id,"取消を戻す","売上に戻す","unvoid",x.id)}</div></div>`}
+function saleRow(x){return `<div class="sale${x.ok?"":" x"}"><div class="t"><b>${x.no?"No."+x.no:"送信待ち"}</b><span class="mut" style="margin:0">${esc(x.time)}${x.ok?(x.given?"・お渡し済み":"・お渡し待ち"):"・取消済み"}</span><strong>${yen(x.total)}</strong></div><div>${itx(x.items)}</div><div class="mut" style="margin:0">お預かり ${yen(x.paid)}・おつり ${yen(x.paid-x.total)}</div><div class="act">${x.ok?arm("r"+x.id,"入力し直す","取り消して入力し直す","redo",x.id)+arm("v"+x.id,"取消","本当に取り消す","void",x.id):arm("u"+x.id,"取消を戻す","売上に戻す","unvoid",x.id)}</div></div>`}
 function vLog(s){const l=s.sales.filter(x=>x.day===day).reverse();
   return dayRow(s)+`<section class="p"><h2>会計の履歴（${l.filter(x=>x.ok).length}件）</h2>${l.map(saleRow).join("")||`<p class="mut">まだ会計はありません</p>`}</section>`}
 
@@ -235,7 +250,8 @@ function readItem(b,id){
   return {t:"item",id,name,price,stock};
 }
 const A={
-  tab(v){tab=v;armed="";draft=null;day=today();render();scrollTo(0,0)},
+  give(v){push({t:"give",id:v,on:true,time:now()})}, ungive(v){push({t:"give",id:v,on:false})},
+  tab(v){tab=v;set("tab",v);armed="";draft=null;day=today();render();scrollTo(0,0)},
   add(v){const s=S(),i=s.items.find(x=>x.id===v),r=i&&left(s,i);if(!i||(r!=null&&r<=(cart[v]||0)))return;cart[v]=(cart[v]||0)+1;render()},
   dec(v){if(!--cart[v])delete cart[v];render()}, clr(){cart={};paid="";render()},
   key(v){if(v==="x")paid=paid.slice(0,-1);else if((paid+v).length<=7)paid=String(Number(paid+v));render()},
@@ -243,8 +259,8 @@ const A={
   topay(){$("#pay").scrollIntoView({behavior:"smooth"})},
   sell(){
     const l=cartL(S()),t=sum(l),pd=Number(paid); if(!l.length||paid===""||pd<t)return;
-    cart={};paid=""; if(practice)render(); else push({t:"sale",id:uid(),day:today(),time:now(),reg,items:l,paid:pd});
-    $("#ovl").innerHTML=`<div class="ov" role="dialog" aria-label="会計完了"><div>${practice?`<p class="mut">練習：記録していません</p>`:""}<div style="text-align:center;font-weight:700">おつり</div><div class="chg">${yen(pd-t)}</div><div class="kv"><span>合計 ${yen(t)}</span><span>お預かり ${yen(pd)}</span></div><h2 style="margin-top:12px">お渡しする商品</h2>${l.map(i=>`<div class="ln"><span>${esc(i.name)}</span><strong style="font-size:22px">×${i.qty}</strong></div>`).join("")}<p></p><button class="b pri w" style="min-height:60px" data-a="next">お渡し完了・次の会計へ</button></div></div>`;
+    cart={};paid=""; lastId=practice?"":uid(); if(practice)render(); else push({t:"sale",id:lastId,day:today(),time:now(),reg,items:l,paid:pd});
+    $("#ovl").innerHTML=`<div class="ov" role="dialog" aria-label="会計完了"><div>${practice?`<p class="mut">練習：記録していません</p>`:""}<div style="text-align:center;font-weight:700">お渡し番号</div><div class="chg" id="ono" style="color:var(--ink)">${practice?"練習":"…"}</div><div style="text-align:center;font-weight:700">おつり</div><div class="chg">${yen(pd-t)}</div><div class="kv"><span>合計 ${yen(t)}</span><span>お預かり ${yen(pd)}</span></div><h2 style="margin-top:12px">注文の内容</h2>${l.map(i=>`<div class="ln"><span>${esc(i.name)}</span><strong style="font-size:22px">×${i.qty}</strong></div>`).join("")}<p></p><button class="b pri w" style="min-height:60px" data-a="next">次の会計へ</button></div></div>`;
   },
   next(){$("#ovl").innerHTML="";scrollTo(0,0)}, day(v){day=v;draft=null;render()},
   void(v){push({t:"void",id:v,on:true,time:now()});toast("取り消しました。返金を忘れずに")}, unvoid(v){push({t:"void",id:v,on:false})},
